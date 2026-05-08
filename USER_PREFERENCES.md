@@ -4,19 +4,23 @@ See also: `CHONGHAN_RESEARCH_PROFILE.md` for the detailed research profile and p
 
 ## Strongly prefer
 
-- Multimodal understanding and reasoning, especially MLLM/VLM reasoning beyond surface VQA.
-- Post-training for multimodal models: SFT, RL/RL-style optimization, verifier-guided training, distillation, OPD/GRPO/GSPO-style recipes.
-- Data-centric multimodal reasoning: data collection, cleaning, standardization, rationale distillation, quality filtering, difficulty-aware selection, dataset composition, and scaling laws.
-- Synthetic multimodal data, especially when generation quality is verified by downstream reasoning utility rather than aesthetics alone.
-- Scientific / STEM / diagram / chart reasoning where visual evidence, logical validity, and information utility matter.
-- Scientific image generation/synthesis, image-to-code, programmatic/code-driven rendering, inverse validation, visual-dependent QA, and precision-vs-expressiveness analysis.
-- VLA, embodied AI, robotics foundation models, GUI/computer-use agents, world models, action/planning benchmarks — especially if tied to data, post-training, evaluation, or agent learning.
-- Benchmarks with released code, dataset, leaderboard, evaluation protocol, or reproducible task construction.
+- Multimodal understanding and generation, especially work that improves model capability rather than only dataset bookkeeping.
+- Multimodal post-training: SFT, RL/RL-style optimization, preference optimization, reward models, RLVR/verifiable rewards, GRPO/GSPO, OPD/on-policy distillation, policy distillation, self-improvement, and test-time scaling.
+- VLA, embodied AI, humanoid robots, robotics foundation models, robot learning, world models, spatial/action reasoning, and long-horizon planning.
+- GUI/computer-use agents when they connect to multimodal models, action policies, post-training, or agent learning.
+- Multimodal generation and scientific/image generation papers when they provide model/post-training insights or useful evaluation for generation quality.
+- Benchmarks with released code, dataset, leaderboard, evaluation protocol, or reproducible task construction, but generic benchmarks should not rank highly without clear method or project-conversion value.
+
+## Lower-priority support signals
+
+- Data selection, data filtering, difficulty-aware selection, answer verification, and inverse validation are only weak supporting signals. They should not dominate ranking by themselves.
+- SciGenBench / ImgCoder-related terms are useful context but should not be high-weight anchors. Avoid over-ranking papers just because they mention scientific images, image-to-code, inverse validation, or visual logic.
+- MMFineReason-style data work remains relevant, but Chonghan is currently more interested in post-training / RL algorithms / OPD-like methods than pure data selection.
 
 ## Current active / representative projects
 
-- **MMFineReason / MMFineReason v2**: data-centric multimodal reasoning, long-form visually grounded CoT, teacher distillation, answer verification, consistency checks, difficulty-aware filtering, high-quality data selection, OPD / post-training recipes.
-- **SciGenBench / ImgCoder**: scientific image synthesis, scientific diagram generation, image-to-code, programmatic rendering, logical correctness, information utility, inverse validation, and synthetic images for downstream LMM training.
+- **MMFineReason / MMFineReason v2**: now mainly useful as background for multimodal post-training and reasoning-model recipes; pure data selection / difficulty filtering / answer verification should be weak signals unless tied to RL/OPD or model capability gains.
+- **SciGenBench / ImgCoder**: useful background for multimodal generation and evaluation, but related terms should be weak signals unless the paper contributes to model post-training, generation capability, or broader multimodal understanding.
 - **Potential PhD direction**: multimodal understanding, post-training, data synthesis, and possible pivot toward embodied AI / VLA / GUI agents.
 - **Granularity Axis**: recent work but probably weakly related to future PhD direction; read only roughly unless it connects to controllable multimodal/agent behavior.
 - **ImplicitMemBench**: recent work but probably weakly related to future PhD direction; useful mainly for agent learning, behavioral adaptation, and memory evaluation.
@@ -25,10 +29,10 @@ See also: `CHONGHAN_RESEARCH_PROFILE.md` for the detailed research profile and p
 
 A paper should become Must Read if it has at least two of:
 
-- Directly improves MLLM/VLM reasoning, multimodal post-training, or data synthesis/selection.
+- Directly improves MLLM/VLM reasoning, multimodal post-training, RL/OPD-style algorithms, VLA/embodied policies, or multimodal generation.
 - Provides a reusable data engine, benchmark, verifier, selection strategy, or training recipe.
 - Evaluates scientific/diagram/chart reasoning with logical correctness or downstream utility.
-- Has clear project-conversion value for MMFineReason v2, SciGenBench/ImgCoder, or future embodied/VLA work.
+- Has clear project-conversion value for multimodal post-training/RL, VLA/embodied/humanoid work, GUI agents, or multimodal generation.
 - Includes meaningful experiments/ablations, open data/code, or reproducible evaluation protocol.
 
 ## Maybe
