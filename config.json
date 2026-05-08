@@ -1,8 +1,8 @@
 {
   "days_back": 3,
-  "max_per_category": 15,
+  "max_per_category": 30,
   "max_candidates": 25,
-  "min_score": 4.5,
+  "min_score": 5.0,
   "request_delay_seconds": 45.0,
   "arxiv_categories": [
     "cs.CL",
