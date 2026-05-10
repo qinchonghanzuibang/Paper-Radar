@@ -131,6 +131,17 @@ def init_db() -> None:
             )
             """
         )
+        con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS presented_papers (
+                arxiv_id TEXT PRIMARY KEY,
+                title TEXT,
+                first_presented TEXT,
+                last_presented TEXT,
+                times_presented INTEGER DEFAULT 0
+            )
+            """
+        )
         con.commit()
 
 
@@ -139,6 +150,79 @@ def get_seen(arxiv_id: str) -> Optional[Dict[str, Any]]:
         con.row_factory = sqlite3.Row
         row = con.execute("SELECT * FROM papers WHERE arxiv_id=?", (arxiv_id,)).fetchone()
         return dict(row) if row else None
+
+
+def get_presented(arxiv_id: str) -> Optional[Dict[str, Any]]:
+    with sqlite3.connect(DB_PATH) as con:
+        con.row_factory = sqlite3.Row
+        row = con.execute("SELECT * FROM presented_papers WHERE arxiv_id=?", (arxiv_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def mark_presented(papers: List[Dict[str, Any]], run_ts: str) -> None:
+    """Remember papers that were actually sent into the LLM/report candidate set.
+
+    This is stricter than the broader `papers` table: arXiv/HF may fetch a paper
+    repeatedly, but once the Daily Radar has recommended it as a candidate, later
+    runs should not re-recommend it.
+    """
+    with sqlite3.connect(DB_PATH) as con:
+        for p in papers:
+            arxiv_id = p.get("arxiv_id")
+            if not arxiv_id:
+                continue
+            row = con.execute("SELECT times_presented FROM presented_papers WHERE arxiv_id=?", (arxiv_id,)).fetchone()
+            if row:
+                (times_presented,) = row
+                con.execute(
+                    """
+                    UPDATE presented_papers
+                    SET title=?, last_presented=?, times_presented=?
+                    WHERE arxiv_id=?
+                    """,
+                    (p.get("title", ""), run_ts, int(times_presented or 0) + 1, arxiv_id),
+                )
+            else:
+                con.execute(
+                    """
+                    INSERT INTO presented_papers(arxiv_id, title, first_presented, last_presented, times_presented)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (arxiv_id, p.get("title", ""), run_ts, run_ts, 1),
+                )
+        con.commit()
+
+
+def seed_presented_from_history() -> int:
+    """One-time backfill from existing candidate files.
+
+    Older runs only tracked `seen` for every fetched paper, which is too broad for
+    hard exclusion. Candidate JSON files are the durable record of papers that
+    were actually offered to the reranker/report.
+    """
+    with sqlite3.connect(DB_PATH) as con:
+        count = con.execute("SELECT COUNT(*) FROM presented_papers").fetchone()[0]
+    if int(count or 0) > 0:
+        return 0
+
+    candidates_dir = OUTPUT_DIR / "candidates"
+    if not candidates_dir.exists():
+        return 0
+
+    seeded: List[Dict[str, Any]] = []
+    for path in sorted(candidates_dir.glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(data, list):
+            for p in data:
+                if isinstance(p, dict) and p.get("arxiv_id"):
+                    seeded.append(p)
+
+    if seeded:
+        mark_presented(seeded, now_utc().isoformat())
+    return len({p.get("arxiv_id") for p in seeded if p.get("arxiv_id")})
 
 
 def upsert_seen(papers: List[Dict[str, Any]], run_ts: str) -> None:
@@ -353,20 +437,63 @@ def score_paper(p: Dict[str, Any], cfg: Dict[str, Any], now: dt.datetime) -> Tup
         score += b
         reasons.append(f"fresh<=72h:{b:+.1f}")
 
+    p["base_score"] = round(score, 3)
+
     seen = get_seen(p.get("arxiv_id", ""))
     if seen:
         p["seen_before"] = True
         p["times_seen_before"] = int(seen.get("times_seen") or 0)
-        sp = cfg.get("seen_penalty", {})
-        penalty = min(float(sp.get("max_penalty", 3.0)), float(sp.get("per_previous_seen", 0.75)) * int(seen.get("times_seen") or 0))
-        if penalty > 0:
-            score -= penalty
-            reasons.append(f"seen_penalty:{-penalty:.1f}")
+        reasons.append(f"seen_before:{p['times_seen_before']}")
     else:
         p["seen_before"] = False
         p["times_seen_before"] = 0
 
+    presented = get_presented(p.get("arxiv_id", ""))
+    if presented:
+        p["presented_before"] = True
+        p["times_presented_before"] = int(presented.get("times_presented") or 0)
+        reasons.append(f"presented_before:{p['times_presented_before']}")
+    else:
+        p["presented_before"] = False
+        p["times_presented_before"] = 0
+
     return round(score, 3), reasons
+
+
+def is_candidate_eligible(p: Dict[str, Any], cfg: Dict[str, Any]) -> bool:
+    if cfg.get("presentation_filter", {}).get("exclude_previously_presented", True):
+        return not bool(p.get("presented_before"))
+    return True
+
+
+def select_candidates(scored: List[Dict[str, Any]], cfg: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Select candidates, with a small fallback so quiet days still surface papers.
+
+    Papers already presented in earlier Daily Radar candidate sets remain excluded.
+    If no eligible paper clears min_score, return the top-N eligible papers anyway.
+    """
+    min_score = float(cfg.get("min_score", 4.5))
+    max_candidates = int(cfg.get("max_candidates", 40))
+    fallback_n = int(cfg.get("fallback_candidates_when_empty", 3))
+
+    eligible = [p for p in scored if is_candidate_eligible(p, cfg)]
+    above_threshold = [p for p in eligible if float(p.get("rank_score", 0.0)) >= min_score]
+    if above_threshold:
+        selected = above_threshold[:max_candidates]
+        mode = "threshold"
+    else:
+        selected = eligible[:fallback_n]
+        mode = "fallback_top_n" if selected else "empty"
+
+    stats = {
+        "eligible": len(eligible),
+        "above_threshold": len(above_threshold),
+        "excluded_presented": sum(1 for p in scored if not is_candidate_eligible(p, cfg)),
+        "selection_mode": mode,
+    }
+    for p in selected:
+        p["selection_mode"] = mode
+    return selected, stats
 
 
 def keep_recent(papers: List[Dict[str, Any]], days_back: int, now: dt.datetime) -> List[Dict[str, Any]]:
@@ -383,6 +510,7 @@ def keep_recent(papers: List[Dict[str, Any]], days_back: int, now: dt.datetime) 
 def compact_for_llm(p: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "rank_score": p.get("rank_score"),
+        "base_score": p.get("base_score"),
         "reasons": p.get("reasons", [])[:12],
         "title": p.get("title"),
         "authors": p.get("authors", [])[:8],
@@ -396,6 +524,9 @@ def compact_for_llm(p: Dict[str, Any]) -> Dict[str, Any]:
         "hf_daily": p.get("hf_daily", False),
         "seen_before": p.get("seen_before", False),
         "times_seen_before": p.get("times_seen_before", 0),
+        "presented_before": p.get("presented_before", False),
+        "times_presented_before": p.get("times_presented_before", 0),
+        "selection_mode": p.get("selection_mode"),
         "abstract": p.get("abstract", "")[:1800],
     }
 
@@ -415,9 +546,9 @@ def write_candidates_md(path: Path, date_str: str, candidates: List[Dict[str, An
         tag = " [HF Daily]" if p.get("hf_daily") else ""
         lines += [
             f"## {i}. {p.get('title', '').strip()}{tag}",
-            f"- Score: {p.get('rank_score')} | arXiv: {p.get('arxiv_id')} | Category: {p.get('primary_category')}",
+            f"- Score: {p.get('rank_score')} | Base score: {p.get('base_score')} | arXiv: {p.get('arxiv_id')} | Category: {p.get('primary_category')}",
             f"- Link: {p.get('abs_url')}",
-            f"- Published: {p.get('published')} | Seen before: {p.get('seen_before')}",
+            f"- Published: {p.get('published')} | Seen before: {p.get('seen_before')} | Presented before: {p.get('presented_before')} | Selection: {p.get('selection_mode')}",
             f"- Reasons: {', '.join(p.get('reasons', [])[:10])}",
             f"- Authors: {', '.join(p.get('authors', [])[:8])}",
             "",
@@ -450,6 +581,8 @@ You are Chonghan Qin's research paper radar running inside OpenClaw on a VPS.
 - Do NOT download or read PDFs by default.
 - Use only the candidate metadata below unless a top candidate absolutely requires opening its arXiv abstract/project page for verification.
 - Be conservative about claims. If code/project availability is not in metadata, say unknown.
+- Do not select papers that were already presented in an earlier Daily Paper Radar run. The collector should filter them out; if any metadata still says `presented_before: true`, place it in Skip Summary rather than Must Read/Maybe.
+- If `selection_mode` is `fallback_top_n`, today's batch did not have papers above the normal collector threshold; still rank and summarize the fallback papers, but use a stricter tone and do not force Must Read unless the paper is genuinely strong.
 
 ## Your task
 1. Read the candidate metadata JSON below.
@@ -540,9 +673,7 @@ def write_outputs_for_test(date_str: str, papers: List[Dict[str, Any]], cfg: Dic
         reverse=True,
     )
 
-    min_score = float(cfg.get("min_score", 2.0))
-    max_candidates = int(cfg.get("max_candidates", 40))
-    candidates = [p for p in scored if float(p.get("rank_score", 0.0)) >= min_score][:max_candidates]
+    candidates, selection_stats = select_candidates(scored, cfg)
 
     raw_path = OUTPUT_DIR / "raw" / f"{date_str}.json"
     candidates_path = OUTPUT_DIR / "candidates" / f"{date_str}.json"
@@ -556,8 +687,10 @@ def write_outputs_for_test(date_str: str, papers: List[Dict[str, Any]], cfg: Dic
     write_candidates_md(latest_md_path, date_str, candidates)
     write_prompt(latest_prompt_path, date_str, candidates, cfg)
     upsert_seen(scored, run_ts)
+    mark_presented(candidates, run_ts)
 
     print(f"[test] raw papers: {len(scored)}")
+    print(f"[test] selection stats: {selection_stats}")
     print(f"[test] selected candidates: {len(candidates)}")
     print(f"[test] latest candidates: {latest_candidates_path}")
     print(f"[test] latest markdown:   {latest_md_path}")
@@ -569,10 +702,11 @@ def run_offline_self_test(cfg: Dict[str, Any]) -> int:
     run_now = now_utc()
     date_str = dt.datetime.now().astimezone().strftime("%Y-%m-%d")
     run_ts = run_now.isoformat()
+    test_suffix = run_now.strftime("%Y%m%d%H%M%S")
 
     sample_papers = [
         {
-            "arxiv_id": "9999.00001",
+            "arxiv_id": f"9999.{test_suffix[-5:]}",
             "title": "A Test Benchmark for Multimodal Reasoning in Vision-Language-Action Agents",
             "authors": ["OpenClaw Test"],
             "published": run_now.isoformat().replace("+00:00", "Z"),
@@ -585,13 +719,13 @@ def run_offline_self_test(cfg: Dict[str, Any]) -> int:
                 "vision-language-action agents. The dataset includes synthetic data "
                 "and evaluation protocols for MLLMs and VLMs."
             ),
-            "abs_url": "https://arxiv.org/abs/9999.00001",
-            "pdf_url": "https://arxiv.org/pdf/9999.00001",
+            "abs_url": f"https://arxiv.org/abs/9999.{test_suffix[-5:]}",
+            "pdf_url": f"https://arxiv.org/pdf/9999.{test_suffix[-5:]}",
             "source": "offline:self-test",
             "hf_daily": True,
         },
         {
-            "arxiv_id": "9999.00002",
+            "arxiv_id": f"9998.{test_suffix[-5:]}",
             "title": "A Test Paper on Stock Trading with Quantum Wireless Networks",
             "authors": ["OpenClaw Negative Test"],
             "published": run_now.isoformat().replace("+00:00", "Z"),
@@ -599,8 +733,8 @@ def run_offline_self_test(cfg: Dict[str, Any]) -> int:
             "primary_category": "cs.LG",
             "categories": ["cs.LG"],
             "abstract": "This paper focuses on stock trading, quantum methods, and wireless network optimization.",
-            "abs_url": "https://arxiv.org/abs/9999.00002",
-            "pdf_url": "https://arxiv.org/pdf/9999.00002",
+            "abs_url": f"https://arxiv.org/abs/9998.{test_suffix[-5:]}",
+            "pdf_url": f"https://arxiv.org/pdf/9998.{test_suffix[-5:]}",
             "source": "offline:self-test",
             "hf_daily": False,
         },
@@ -691,6 +825,9 @@ def main() -> int:
     ensure_dirs()
     cfg = load_config()
     init_db()
+    seeded_presented = seed_presented_from_history()
+    if seeded_presented:
+        print(f"[info] backfilled presented-paper filter with {seeded_presented} historical candidate(s)")
 
     if args.offline_self_test:
         return run_offline_self_test(cfg)
@@ -752,9 +889,7 @@ def main() -> int:
         scored.append(p)
 
     scored.sort(key=lambda x: (float(x.get("rank_score", 0)), bool(x.get("hf_daily")), x.get("published", "")), reverse=True)
-    min_score = float(cfg.get("min_score", 2.0))
-    max_candidates = int(cfg.get("max_candidates", 40))
-    candidates = [p for p in scored if float(p.get("rank_score", 0.0)) >= min_score][:max_candidates]
+    candidates, selection_stats = select_candidates(scored, cfg)
 
     raw_path = OUTPUT_DIR / "raw" / f"{date_str}.json"
     candidates_path = OUTPUT_DIR / "candidates" / f"{date_str}.json"
@@ -768,10 +903,12 @@ def main() -> int:
     write_candidates_md(latest_md_path, date_str, candidates)
     write_prompt(latest_prompt_path, date_str, candidates, cfg)
 
-    # Update seen DB after scoring, so first run is not marked as previously seen.
+    # Update DBs after scoring, so first run is not marked as previously seen/presented.
     upsert_seen(scored, run_ts)
+    mark_presented(candidates, run_ts)
 
     print(f"[info] raw fresh/kept papers: {len(scored)}")
+    print(f"[info] selection stats: {selection_stats}")
     print(f"[info] selected candidates: {len(candidates)}")
     print(f"[info] latest candidates: {latest_candidates_path}")
     print(f"[info] latest markdown:   {latest_md_path}")

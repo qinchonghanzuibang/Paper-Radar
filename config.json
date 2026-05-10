@@ -180,8 +180,8 @@
     "within_36h": 1.0,
     "within_72h": 0.5
   },
-  "seen_penalty": {
-    "per_previous_seen": 2.0,
-    "max_penalty": 10.0
-  }
+  "presentation_filter": {
+    "exclude_previously_presented": true
+  },
+  "fallback_candidates_when_empty": 3
 }
