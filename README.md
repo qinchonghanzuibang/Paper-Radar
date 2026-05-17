@@ -12,6 +12,15 @@ Runtime outputs:
 /home/ubuntu/.openclaw/workspace/outputs/paper-radar
 ```
 
+`~/projects/paper-radar/outputs` is only a symlink to the workspace output directory above, not a second copy.
+
+Candidate PDF/text cache for LLM rerank:
+
+```bash
+/home/ubuntu/.openclaw/workspace/outputs/paper-radar/pdfs/YYYY-MM-DD/
+/home/ubuntu/.openclaw/workspace/outputs/paper-radar/txt/YYYY-MM-DD/
+```
+
 Run manually:
 
 ```bash

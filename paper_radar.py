@@ -15,6 +15,7 @@ import html
 import json
 import os
 import re
+import socket
 import sqlite3
 import sys
 import time
@@ -64,7 +65,7 @@ def normalize_arxiv_id(raw: str) -> str:
     return raw
 
 
-def http_get(url: str, timeout: int = 30, max_retries: int = 0) -> str:
+def http_get(url: str, timeout: int = 30, max_retries: int = 2) -> str:
     """HTTP GET with conservative retry/backoff.
 
     arXiv can return HTTP 429 when requests are too frequent. When that happens,
@@ -93,7 +94,7 @@ def http_get(url: str, timeout: int = 30, max_retries: int = 0) -> str:
                 time.sleep(wait)
                 continue
             raise
-        except urllib.error.URLError as e:
+        except (urllib.error.URLError, TimeoutError, socket.timeout) as e:
             last_exc = e
             if attempt < max_retries:
                 wait = [10, 20, 40, 80][min(attempt, 3)]
@@ -328,7 +329,7 @@ def fetch_arxiv_combined_categories(categories: List[str], max_results: int) -> 
     url = ARXIV_API + "?" + urllib.parse.urlencode(params)
     print(f"[info] fetching combined arXiv categories: {', '.join(cats)}")
     print(f"[info] combined arXiv max_results: {max_results}")
-    xml = http_get(url, timeout=45)
+    xml = http_get(url, timeout=60, max_retries=3)
     return parse_arxiv_feed(xml, source="arxiv:combined:" + ",".join(cats))
 
 
@@ -341,7 +342,7 @@ def fetch_arxiv_category(category: str, max_results: int) -> List[Dict[str, Any]
         "sortOrder": "descending",
     }
     url = ARXIV_API + "?" + urllib.parse.urlencode(params)
-    xml = http_get(url)
+    xml = http_get(url, max_retries=3)
     return parse_arxiv_feed(xml, source=f"arxiv:{category}")
 
 
@@ -350,16 +351,32 @@ def fetch_arxiv_ids(ids: List[str]) -> List[Dict[str, Any]]:
         return []
     params = {"id_list": ",".join(ids)}
     url = ARXIV_API + "?" + urllib.parse.urlencode(params)
-    xml = http_get(url)
+    xml = http_get(url, timeout=60, max_retries=3)
     return parse_arxiv_feed(xml, source="huggingface:daily", hf_ids=set(ids))
 
 
-def fetch_hf_daily_ids() -> List[str]:
+def fetch_hf_daily_ids(expected_date: Optional[str] = None) -> List[str]:
     try:
-        text = http_get(HF_PAPERS_URL, timeout=30)
+        text = http_get(HF_PAPERS_URL, timeout=30, max_retries=2)
     except Exception as e:
         print(f"[warn] HF Daily fetch failed: {e}", file=sys.stderr)
         return []
+
+    # Hugging Face /papers redirects to the latest available Daily Papers page.
+    # On weekends or quiet days that can be yesterday's page. Do not treat stale
+    # HF Daily metadata as today's radar input; the daily collector should use
+    # today's arXiv category fetch instead of padding with yesterday's list.
+    if expected_date:
+        unescaped = html.unescape(text)
+        m = re.search(r'"dateString":"(\d{4}-\d{2}-\d{2})"', unescaped)
+        hf_date = m.group(1) if m else None
+        if hf_date and hf_date != expected_date:
+            print(
+                f"[warn] HF Daily latest date is {hf_date}, not {expected_date}; skipping stale HF Daily IDs.",
+                file=sys.stderr,
+            )
+            return []
+
     ids = set()
     for pat in [r"arxiv\.org/abs/(\d{4}\.\d{4,5})(?:v\d+)?", r"/papers/(\d{4}\.\d{4,5})(?:v\d+)?"]:
         ids.update(re.findall(pat, text))
@@ -578,19 +595,23 @@ You are Chonghan Qin's research paper radar running inside OpenClaw on a VPS.
 ## Hard constraints
 - Do NOT access /home/ubuntu/gdrive.
 - Do NOT run recursive scans such as find /, du -sh /home/ubuntu/gdrive, rg --files /home/ubuntu/gdrive, or ls -R.
-- Do NOT download or read PDFs by default.
-- Use only the candidate metadata below unless a top candidate absolutely requires opening its arXiv abstract/project page for verification.
-- Be conservative about claims. If code/project availability is not in metadata, say unknown.
+- The collector is metadata-only, but for this LLM rerank/report stage you SHOULD download and read every candidate PDF when possible.
+- Use `/home/ubuntu/projects/paper-radar/download_candidate_pdfs.py` to store PDFs/TXT under `/home/ubuntu/.openclaw/workspace/outputs/paper-radar/pdfs/{date_str}/` and `/home/ubuntu/.openclaw/workspace/outputs/paper-radar/txt/{date_str}/`.
+- Focus on the main paper: introduction, method, experiments/results, ablations, limitations/conclusion. Appendix is optional; use it only for needed experimental verification.
+- Be conservative about claims. If a PDF cannot be downloaded or parsed, mark that paper as metadata-only. If code/project availability is not in metadata/PDF, say unknown.
 - Do not select papers that were already presented in an earlier Daily Paper Radar run. The collector should filter them out; if any metadata still says `presented_before: true`, place it in Skip Summary rather than Must Read/Maybe.
 - If `selection_mode` is `fallback_top_n`, today's batch did not have papers above the normal collector threshold; still rank and summarize the fallback papers, but use a stricter tone and do not force Must Read unless the paper is genuinely strong.
 
 ## Your task
 1. Read the candidate metadata JSON below.
-2. Produce a structured rerank JSON file at:
+2. Run this PDF helper before final reranking:
+   `cd /home/ubuntu/projects/paper-radar && uv run --with pypdf python download_candidate_pdfs.py --output-dir /home/ubuntu/.openclaw/workspace/outputs/paper-radar --date {date_str}`
+3. Read the extracted TXT files for all candidates where possible and base recommendations on PDF正文, not just abstract.
+4. Produce a structured rerank JSON file at:
    /home/ubuntu/.openclaw/workspace/outputs/paper-radar/rerank/{date_str}.json
-3. Produce a full Chinese markdown report at:
+5. Produce a full Chinese markdown report at:
    /home/ubuntu/.openclaw/workspace/outputs/paper-radar/reports/{date_str}.md
-4. Send only a concise Feishu summary in chat.
+6. Send only a concise Feishu summary in chat.
 
 ## Rerank JSON schema
 Write valid JSON only, with this structure:
@@ -759,7 +780,7 @@ def run_arxiv_network_test() -> int:
     print(f"[test] url: {url}")
 
     try:
-        xml = http_get(url, timeout=20, max_retries=0)
+        xml = http_get(url, timeout=20, max_retries=1)
         papers = parse_arxiv_feed(xml, source="arxiv:network-test")
     except Exception as e:
         print(f"[fail] arXiv network test failed: {e}", file=sys.stderr)
@@ -786,7 +807,7 @@ def run_arxiv_category_probe(category: str) -> int:
     print(f"[test] arXiv category probe: {category}, max_results=1")
 
     try:
-        xml = http_get(url, timeout=20, max_retries=0)
+        xml = http_get(url, timeout=20, max_retries=1)
         papers = parse_arxiv_feed(xml, source=f"arxiv:probe:{category}")
     except Exception as e:
         print(f"[fail] category probe failed for {category}: {e}", file=sys.stderr)
@@ -868,7 +889,7 @@ def main() -> int:
     if args.skip_hf:
         print("[info] skipping HF Daily because --skip-hf was provided")
     else:
-        hf_ids = fetch_hf_daily_ids()
+        hf_ids = fetch_hf_daily_ids(expected_date=date_str)
 
     print(f"[info] HF Daily arXiv ids found: {len(hf_ids)}")
     if hf_ids:

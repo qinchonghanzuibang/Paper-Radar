@@ -27,6 +27,23 @@ Downrank terms:
 
 ## Feedback entries
 
-No real feedback recorded yet.
+### 2026-05-17
+
+- Like: OPD / on-policy distillation — Jonathan is currently very interested in OPD papers, including general OPD methods.
+- Strong Like: agentic-task OPD — OPD applied to agentic tasks, long-horizon agents, GUI/computer-use agents, tool-use agents, or embodied/VLA agents is especially high priority.
+
+Boost terms:
+- OPD
+- on-policy distillation
+- agentic OPD
+- agentic task OPD
+- OPD for agents
+- long-horizon agent post-training
+- GUI/computer-use agent OPD
+- embodied/VLA agent OPD
+
+Downrank terms:
+- none from this feedback
+
 
 </daily_paper_radar_feedback_log>

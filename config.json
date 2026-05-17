@@ -114,7 +114,15 @@
     "manipulation": 2.5,
     "mobile manipulation": 3.5,
     "navigation": 2.0,
-    "action planning": 3.5
+    "action planning": 3.5,
+    "agentic opd": 7.0,
+    "agentic on-policy distillation": 7.0,
+    "agentic on policy distillation": 7.0,
+    "opd for agents": 6.5,
+    "agentic task": 2.5,
+    "agentic tasks": 2.5,
+    "llm-agent": 2.5,
+    "llm agents": 2.5
   },
   "personal_terms": {
     "implicit memory": 0.3,
